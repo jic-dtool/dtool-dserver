@@ -16,7 +16,7 @@ from dtoolcore.utils import (
     mkdir_parents,
 )
 
-from .auth import lookup_token
+from .auth import lookup_token, lookup_token_and_source
 from .connection import (
     connection_error as _connection_error,
     server_url as _server_url,
@@ -25,6 +25,7 @@ from .errors import (  # noqa: F401 (re-exported for backwards compatibility)
     DServerAuthenticationError,
     DServerDatasetNotFoundError,
     DServerNotImplementedError,
+    DServerNotLoggedInError,
     DServerStorageBrokerError,
 )
 
@@ -91,41 +92,99 @@ def _error_description(response, default):
         return default
 
 
-def _api_request(server, method, path, config_path=None, **kwargs):
-    """Make an authenticated request to the dserver API of a server."""
+def _http_error(server, error):
+    """Return the DServerStorageBrokerError for an HTTP error of dserver."""
+    status_code = error.response.status_code
+    description = _error_description(error.response, str(error))
+    if status_code == 401:
+        return DServerAuthenticationError(
+            f"Authentication failed ({description}). Log in again with "
+            f"'dtool dserver login {server}'.", status_code=401)
+    if status_code == 403:
+        return DServerAuthenticationError(
+            f"Access denied by dserver {server}: {description}",
+            status_code=403)
+    if status_code == 404:
+        return DServerDatasetNotFoundError(
+            f"Dataset not found on dserver: {description}")
+    if status_code == 501:
+        return DServerNotImplementedError(
+            f"Operation not supported by dserver or storage backend: "
+            f"{description}")
+    return DServerStorageBrokerError(f"API request failed: {error}")
+
+
+def _auto_login(server, reason, config_path):
+    """Log in to server if dtool may (see dtool_dserver.cli.auto_login).
+
+    Tried once per server and process, so that a rejected login does not
+    ask again for every request.
+    """
+    if server in _auto_login_tried:
+        return False
+    _auto_login_tried.add(server)
+    from .cli import auto_login
+    return auto_login(server, reason, config_path=config_path)
+
+
+_auto_login_tried = set()
+
+
+def _api_request(server, method, path, config_path=None, auto_login=True,
+                 **kwargs):
+    """Make an authenticated request to the dserver API of a server.
+
+    Without a token, or when dserver rejects the stored token (e.g. it has
+    expired), dtool logs in and repeats the request, if the user is at a
+    terminal (auto_login; see dtool_dserver.cli.auto_login).
+    """
     url = f"{_server_url(server, config_path=config_path)}{path}"
     headers = kwargs.pop('headers', {})
-    headers['Authorization'] = \
-        f'Bearer {lookup_token(server, config_path=config_path)}'
+
+    def send(token):
+        headers['Authorization'] = f'Bearer {token}'
+        try:
+            response = requests.request(method, url, headers=headers,
+                                        **kwargs)
+            response.raise_for_status()
+            return response
+        except requests.exceptions.HTTPError as e:
+            raise _http_error(server, e)
+        except requests.exceptions.RequestException as e:
+            raise _connection_error(url, e)
 
     try:
-        response = requests.request(method, url, headers=headers, **kwargs)
-        response.raise_for_status()
-        return response
-    except requests.exceptions.HTTPError as e:
-        status_code = e.response.status_code
-        description = _error_description(e.response, str(e))
-        if status_code == 401:
-            raise DServerAuthenticationError(
-                f"Authentication failed ({description}). Log in again with "
-                f"'dtool dserver login {server}'."
-            )
-        elif status_code == 403:
-            raise DServerAuthenticationError(
-                f"Access denied by dserver {server}: {description}"
-            )
-        elif status_code == 404:
-            raise DServerDatasetNotFoundError(
-                f"Dataset not found on dserver: {description}"
-            )
-        elif status_code == 501:
-            raise DServerNotImplementedError(
-                f"Operation not supported by dserver or storage backend: "
-                f"{description}"
-            )
-        raise DServerStorageBrokerError(f"API request failed: {e}")
-    except requests.exceptions.RequestException as e:
-        raise _connection_error(url, e)
+        token, stored = lookup_token_and_source(
+            server, config_path=config_path)
+    except DServerNotLoggedInError:
+        if not (auto_login and _auto_login(
+                server, f"Not logged in to dserver {server}.",
+                config_path)):
+            raise
+        return send(lookup_token(server, config_path=config_path))
+
+    try:
+        return send(token)
+    except DServerAuthenticationError as e:
+        # Logging in again replaces only a token stored by a login.
+        if not (e.status_code == 401 and stored and auto_login
+                and _auto_login(
+                    server, f"Your login to dserver {server} is no longer "
+                    f"valid: {e}", config_path)):
+            raise
+    return send(lookup_token(server, config_path=config_path))
+
+
+def _cli_error(error):
+    """Return error as a click.ClickException when running in the dtool
+    command line, which then shows its message (not a traceback)."""
+    try:
+        import click
+    except ImportError:
+        return error
+    if click.get_current_context(silent=True) is None:
+        return error
+    return click.ClickException(str(error))
 
 
 class DServerStorageBroker(BaseStorageBroker):
@@ -355,7 +414,14 @@ class DServerStorageBroker(BaseStorageBroker):
         try:
             self.get_admin_metadata()
             return True
-        except Exception:
+        except DServerDatasetNotFoundError:
+            return False
+        except DServerStorageBrokerError as e:
+            # Not logged in, access denied, dserver unreachable: say so,
+            # rather than that the URI is not a dataset.
+            raise _cli_error(e) from e
+        except Exception as e:
+            logger.debug(f"No dataset at {self._uri}: {e}")
             return False
 
     def get_admin_metadata(self):
@@ -599,6 +665,19 @@ class DServerStorageBroker(BaseStorageBroker):
         """Store README content (uploaded on freeze)."""
         self._readme_content = content
 
+    def update_readme(self, content):
+        """Update the README of a frozen dataset through dserver.
+
+        dserver writes it to the storage backend and updates its index
+        (PUT /readmes/<uri>; needs register permission).
+        """
+        if self._backend_uri is None:
+            raise ValueError("No dataset UUID set")
+        encoded_uri = quote(self._backend_uri, safe='')
+        self._api_request('PUT', f'/readmes/{encoded_uri}',
+                          json={'readme': content})
+        self._readme_cache = content
+
     def put_overlay(self, overlay_name, overlay):
         """Store overlay for upload on freeze."""
         logger.debug(f"Staging overlay for upload: {overlay_name}")
@@ -754,7 +833,8 @@ class DServerStorageBroker(BaseStorageBroker):
         if not server:
             return ""
         try:
-            response = _api_request(server, 'GET', '/base-uris', timeout=10)
+            response = _api_request(server, 'GET', '/base-uris',
+                                    auto_login=False, timeout=10)
             locations = [
                 f"dserver://{server}/{item['base_uri'].replace('://', '/', 1)}"
                 for item in response.json()]

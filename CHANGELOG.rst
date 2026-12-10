@@ -1,6 +1,53 @@
 Changelog
 =========
 
+0.3.0 (2026-12-10)
+------------------
+
+Log in automatically when a command needs it, and edit the README of a
+``dserver://`` dataset with ``dtool readme edit``.
+
+Command line
+
+* Commands log in on their own: without a login, or when the login has
+  expired (after the dserver's maximum session length), dtool runs the
+  login of ``dtool dserver login`` and carries on with the command. For a
+  dserver you have logged in to before, the login starts right away.
+  Messages go to stderr, so the output of e.g. ``dtool ls`` stays clean.
+* This happens only with a user at a terminal (stdin and stderr), never in
+  scripts or jobs, and at most once per dserver and command. Tokens given in
+  the environment (``DSERVER_TOKEN``, ``DSERVER_TOKEN_FILE``,
+  ``DSERVER_TOKEN_<server>``) are never replaced by a login.
+  ``DSERVER_AUTO_LOGIN=false`` (environment or dtool config file) switches
+  it off.
+
+Fixes
+
+* ``dtool readme edit`` and ``dtool readme write`` update the README of a
+  ``dserver://`` dataset, through dserver (``PUT /readmes/<uri>``, which
+  needs register permission). Before, the new README was silently
+  discarded.
+* An expired or missing login, denied access or an unreachable dserver is
+  reported as such, e.g. "Authentication failed (Token has expired)",
+  instead of "URI is not a dataset".
+
+Security
+
+* A ``dserver://`` URI with a host you have not logged in to still never
+  makes dtool contact that host to log in on its own: dtool asks first
+  ("Log in to dserver <host>?", default no), so that a URI someone sends
+  you cannot start a login against a host they control.
+
+API
+
+* ``DServerNotLoggedInError`` (a ``DServerAuthenticationError``) when there
+  is no token for a dserver. ``DServerAuthenticationError.status_code`` is
+  401 for a rejected token, 403 for denied access.
+* ``DServerStorageBroker.has_admin_metadata()`` returns False only for a
+  dataset dserver does not know, and raises other errors.
+* ``auth.lookup_token_and_source()`` and ``auth.is_known()``;
+  ``cli.do_login()`` logs in as ``dtool dserver login`` does.
+
 0.2.0 (2026-11-26)
 ------------------
 
