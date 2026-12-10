@@ -31,7 +31,11 @@ from dtoolcore.utils import (
 )
 
 from .connection import is_loopback, protocol_key, server_url, url_key
-from .errors import DServerAuthenticationError, DServerStorageBrokerError
+from .errors import (
+    DServerAuthenticationError,
+    DServerNotLoggedInError,
+    DServerStorageBrokerError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -95,47 +99,74 @@ def aliases(server, config_path=None):
 
 
 def _stored_or_env_token(server, config_path):
+    """Return (token, stored) for a server, or (None, False).
+
+    stored tells whether the token was stored by ``dtool dserver login`` in
+    the dtool config file (rather than given in the environment).
+    """
     token = os.environ.get(token_key(server))
     if token:
-        return token
+        return token, False
     token = get_config_value_from_file(token_key(server),
                                        config_path=config_path)
     if token:
-        return refresh_if_expiring(server, token, config_path=config_path)
-    return None
+        return refresh_if_expiring(server, token,
+                                   config_path=config_path), True
+    return None, False
 
 
-def lookup_token(server, config_path=None):
-    """Return the token for a server; see module documentation."""
+def lookup_token_and_source(server, config_path=None):
+    """Return (token, stored) for a server; see lookup_token.
+
+    stored tells whether the token was stored by ``dtool dserver login``, so
+    that logging in again replaces it. Tokens given via DSERVER_TOKEN or
+    DSERVER_TOKEN_FILE, or in the environment, are not stored.
+    """
     config_path = _config_path(config_path)
 
-    token = _stored_or_env_token(server, config_path)
+    token, stored = _stored_or_env_token(server, config_path)
     if token:
-        return token
+        return token, stored
 
     # The host of a web interface: the token of its dserver.
     target = alias_target(server, config_path=config_path)
     if target:
-        token = _stored_or_env_token(target, config_path)
+        token, stored = _stored_or_env_token(target, config_path)
         if token:
-            return token
+            return token, stored
 
     token = get_config_value("DSERVER_TOKEN", config_path=config_path)
     if token:
-        return token
+        return token, False
 
     token_file = get_config_value("DSERVER_TOKEN_FILE",
                                   config_path=config_path)
     if token_file and os.path.exists(token_file):
         with open(token_file) as fh:
-            return fh.read().strip()
+            return fh.read().strip(), False
 
-    raise DServerAuthenticationError(
+    raise DServerNotLoggedInError(
         f"Not logged in to dserver {server}. Run "
         f"'dtool dserver login {server}', or set DSERVER_TOKEN (or "
         f"DSERVER_TOKEN_FILE pointing to a file containing the token) in the "
         f"environment or dtool config file."
     )
+
+
+def lookup_token(server, config_path=None):
+    """Return the token for a server; see module documentation."""
+    return lookup_token_and_source(server, config_path=config_path)[0]
+
+
+def is_known(server, config_path=None):
+    """Return whether the user has logged in to a server before.
+
+    That is, a token (possibly expired) or the dserver of a web interface
+    is stored for it by ``dtool dserver login``.
+    """
+    config_path = _config_path(config_path)
+    return bool(stored_token(server, config_path=config_path)
+                or stored_url(server, config_path=config_path))
 
 
 def store_token(server, token, config_path=None):
@@ -475,7 +506,9 @@ __all__ = [
     "available_methods",
     "device_login",
     "ldap_login",
+    "is_known",
     "lookup_token",
+    "lookup_token_and_source",
     "alias_target",
     "aliases",
     "confirmation_reason",

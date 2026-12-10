@@ -1,6 +1,21 @@
 Changelog
 =========
 
+Unreleased
+----------
+
+Command line
+
+* Commands log in on their own when needed: without a login, or when the
+  login has expired, dtool runs ``dtool dserver login`` and carries on. For
+  a dserver you have not logged in to before, it asks first. Only with a
+  user at a terminal; ``DSERVER_AUTO_LOGIN=false`` switches it off.
+* ``dtool readme edit`` and ``dtool readme write`` update the README of a
+  ``dserver://`` dataset (through dserver, which needs register permission).
+  Before, the new README was silently discarded.
+* A failed login, denied access or an unreachable dserver is reported as
+  such, instead of "URI is not a dataset".
+
 0.2.0 (2026-11-26)
 ------------------
 

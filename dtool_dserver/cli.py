@@ -6,15 +6,17 @@ entry point.
 
 import datetime
 import socket
+import sys
 import time
 import webbrowser
 from urllib.parse import urlsplit
 
 import click
+from dtoolcore.utils import get_config_value
 
 from . import auth
 from .connection import get_protocol, is_loopback
-from .errors import DServerStorageBrokerError
+from .errors import DServerAuthenticationError, DServerStorageBrokerError
 
 
 def _server(value):
@@ -77,73 +79,131 @@ def login(server, method, username, no_browser, yes):
     only serves plain http, log in to http://SERVER; dtool then remembers to
     use http for it.
     """
-    server, protocol, path = _server(server)
-    given = server
-    url = f"{protocol or get_protocol(server)}://{server}{path}"
     try:
-        base_url, page_url = auth.locate_dserver(url)
-        if page_url is not None:
-            click.echo(f"{url} is the web interface of the dserver at "
-                       f"{base_url}.")
-            reason = auth.confirmation_reason(url, page_url, base_url)
-            if reason and not yes:
-                click.echo(reason)
-                click.confirm(f"Log in to {base_url}?", abort=True)
-        # The token is stored for the dserver, whatever address was given;
-        # the web interface's host stands for it (alias).
-        api = urlsplit(base_url)
-        server = api.netloc
-        if api.scheme == "http" and not is_loopback(server):
-            click.echo(f"Warning: {server} is contacted over plain http; "
-                       f"your password or token is sent unencrypted.",
-                       err=True)
-        if method == "auto":
-            methods = auth.available_methods(base_url)
-            if not methods:
-                raise click.ClickException(
-                    f"No login method available on {server}. Is it a "
-                    f"dserver with a token generator plugin?")
-            method = methods[0]
-
-        if method == "oauth2":
-            def notify(uri, user_code):
-                click.echo(f"To log in to {server}, open\n\n    {uri}\n\n"
-                           f"in a web browser and approve the code "
-                           f"{user_code}.\nWaiting for approval...")
-            token = auth.device_login(
-                base_url,
-                client_name=f"dtool on {socket.gethostname()}"[:80],
-                notify=notify,
-                open_browser=None if no_browser else webbrowser.open)
-        else:
-            if username is None:
-                username = click.prompt("Username")
-            password = click.prompt("Password", hide_input=True)
-            token = auth.ldap_login(base_url, username, password)
-
-        user = auth.whoami(base_url, token)
+        do_login(server, method=method, username=username,
+                 no_browser=no_browser, yes=yes)
     except DServerStorageBrokerError as e:
         raise click.ClickException(str(e))
 
-    auth.store_token(server, token)
+
+def do_login(server, method="auto", username=None, no_browser=False,
+             yes=False, err=False, config_path=None):
+    """Log in to a server and store the token; see ``dtool dserver login``.
+
+    Messages go to stderr with err. Raises DServerStorageBrokerError if the
+    login fails, and click.Abort if the user declines.
+    """
+    server, protocol, path = _server(server)
+    given = server
+    url = (f"{protocol or get_protocol(server, config_path=config_path)}"
+           f"://{server}{path}")
+    base_url, page_url = auth.locate_dserver(url)
+    if page_url is not None:
+        click.echo(f"{url} is the web interface of the dserver at "
+                   f"{base_url}.", err=err)
+        reason = auth.confirmation_reason(url, page_url, base_url)
+        if reason and not yes:
+            click.echo(reason, err=err)
+            click.confirm(f"Log in to {base_url}?", abort=True, err=err)
+    # The token is stored for the dserver, whatever address was given;
+    # the web interface's host stands for it (alias).
+    api = urlsplit(base_url)
+    server = api.netloc
+    if api.scheme == "http" and not is_loopback(server):
+        click.echo(f"Warning: {server} is contacted over plain http; "
+                   f"your password or token is sent unencrypted.",
+                   err=True)
+    if method == "auto":
+        methods = auth.available_methods(base_url)
+        if not methods:
+            raise DServerStorageBrokerError(
+                f"No login method available on {server}. Is it a "
+                f"dserver with a token generator plugin?")
+        method = methods[0]
+
+    if method == "oauth2":
+        def notify(uri, user_code):
+            click.echo(f"To log in to {server}, open\n\n    {uri}\n\n"
+                       f"in a web browser and approve the code "
+                       f"{user_code}.\nWaiting for approval...", err=err)
+        token = auth.device_login(
+            base_url,
+            client_name=f"dtool on {socket.gethostname()}"[:80],
+            notify=notify,
+            open_browser=None if no_browser else webbrowser.open)
+    else:
+        if username is None:
+            username = click.prompt("Username", err=err)
+        password = click.prompt("Password", hide_input=True, err=err)
+        token = auth.ldap_login(base_url, username, password)
+
+    user = auth.whoami(base_url, token)
+
+    auth.store_token(server, token, config_path=config_path)
     if base_url == f"{api.scheme}://{server}":
-        auth.remove_url(server)
-        auth.store_protocol(server, api.scheme)
+        auth.remove_url(server, config_path=config_path)
+        auth.store_protocol(server, api.scheme, config_path=config_path)
     else:
         # The API is served under a path: dserver://SERVER/... URIs go to
         # base_url.
-        auth.store_url(server, base_url)
-        auth.remove_protocol(server)
+        auth.store_url(server, base_url, config_path=config_path)
+        auth.remove_protocol(server, config_path=config_path)
     if given != server:
         # dserver://<web interface host>/... URIs go to the dserver as well.
-        auth.remove_token(given)
-        auth.remove_protocol(given)
-        auth.store_url(given, base_url)
+        auth.remove_token(given, config_path=config_path)
+        auth.remove_protocol(given, config_path=config_path)
+        auth.store_url(given, base_url, config_path=config_path)
     click.echo(f"Logged in to {server} as {user.get('username')} "
-               f"({_expiry(token)}).")
+               f"({_expiry(token)}).", err=err)
     if given != server:
         click.echo(f"dserver://{given}/... and dserver://{server}/... URIs "
-                   f"both work, e.g. 'dtool ls dserver://{given}/'.")
+                   f"both work, e.g. 'dtool ls dserver://{given}/'.",
+                   err=err)
+
+
+def _interactive(config_path=None):
+    """Whether dtool may log in on its own: a user at a terminal, and
+    DSERVER_AUTO_LOGIN not switched off."""
+    setting = get_config_value("DSERVER_AUTO_LOGIN", config_path=config_path)
+    if setting is not None and \
+            str(setting).strip().lower() in ("0", "false", "no", "off"):
+        return False
+    try:
+        return sys.stdin.isatty() and sys.stderr.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
+def auto_login(server, reason, config_path=None):
+    """Log in to a server when an operation needs it.
+
+    Only with a user at a terminal (see _interactive). Servers the user has
+    logged in to before are logged in to again right away; for others, the
+    user is asked first, so that a dserver:// URI alone never makes dtool
+    contact a host for a login. All messages go to stderr.
+
+    Returns True after a successful login, False if dtool may not log in on
+    its own. Raises DServerAuthenticationError if the user declines or the
+    login fails.
+    """
+    if not _interactive(config_path):
+        return False
+    click.echo(reason, err=True)
+    try:
+        if not auth.is_known(server, config_path=config_path) and \
+                not click.confirm(f"Log in to dserver {server}?",
+                                  default=False, err=True):
+            raise click.Abort()
+        do_login(server, err=True, config_path=config_path)
+    except click.Abort:
+        raise DServerAuthenticationError(
+            f"Not logged in to dserver {server}: login cancelled.")
+    except DServerAuthenticationError:
+        raise
+    except DServerStorageBrokerError as e:
+        raise DServerAuthenticationError(
+            f"Could not log in to dserver {server}: {e}")
+    return True
 
 
 @dserver.command()

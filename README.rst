@@ -141,6 +141,21 @@ automatically when they are about to expire, up to the dserver's maximum
 session length (by default a week after logging in). After that, log in
 again.
 
+You rarely need to log in by hand: when a command needs a dserver you are
+not logged in to, or whose login has expired, dtool runs the login above
+itself and then carries on. For a dserver you have logged in to before, it
+starts right away; for any other host, dtool asks first, so that a
+``dserver://`` URI someone sends you never makes dtool contact a host to
+log in without your consent. Messages and questions go to stderr, so the
+output of a command (e.g. ``dtool ls``) stays clean.
+
+This happens only with a user at a terminal (stdin and stderr are
+terminals), never in scripts or jobs, and never for tokens given via
+``DSERVER_TOKEN``, ``DSERVER_TOKEN_FILE`` or ``DSERVER_TOKEN_<server>`` in
+the environment, which a login would not replace. Set
+``DSERVER_AUTO_LOGIN=false`` (environment or dtool config file) to always
+fail with an error instead.
+
 Other commands::
 
     dtool dserver status                          # servers you are logged in to
