@@ -21,6 +21,10 @@ from .connection import (
     connection_error as _connection_error,
     server_url as _server_url,
 )
+try:
+    from dtoolcore.identity import CONFIRMATION_KEYS, CREATOR_KEYS
+except ImportError:  # dtoolcore without creator identities
+    CONFIRMATION_KEYS = CREATOR_KEYS = ()
 from .errors import (  # noqa: F401 (re-exported for backwards compatibility)
     DServerAuthenticationError,
     DServerDatasetNotFoundError,
@@ -111,6 +115,9 @@ def _http_error(server, error):
         return DServerNotImplementedError(
             f"Operation not supported by dserver or storage backend: "
             f"{description}")
+    if description != str(error):
+        return DServerStorageBrokerError(
+            f"Request refused by dserver {server}: {description}")
     return DServerStorageBrokerError(f"API request failed: {error}")
 
 
@@ -394,6 +401,13 @@ class DServerStorageBroker(BaseStorageBroker):
                     'tags': list(self._pending_tags),
                     'annotations': self._pending_annotations,
                     'overlays': self._pending_overlays,
+                    # The identity of the creator, if the dataset names
+                    # one, travels with the dataset.
+                    'creator': {
+                        key: value
+                        for key, value in admin_metadata.items()
+                        if key in CREATOR_KEYS and value is not None
+                    },
                 }
             )
             self._upload_urls_cache = response.json()
@@ -677,6 +691,70 @@ class DServerStorageBroker(BaseStorageBroker):
         self._api_request('PUT', f'/readmes/{encoded_uri}',
                           json={'readme': content})
         self._readme_cache = content
+
+    def update_creator(self, fields):
+        """Replace the identity of the creator of the dataset.
+
+        Before the upload the identity is kept with the administrative
+        metadata and sent along. For a dataset that dserver holds, dserver
+        sets the identity (PUT /creators/<uri>: for the user who uploaded
+        the dataset and administrators) in storage and in its index, and
+        records the time itself.
+
+        A confirmation cannot be stored through dserver: dserver obtains
+        and verifies it, see :meth:`request_creator_confirmation`.
+        """
+        unknown = set(fields) - set(CREATOR_KEYS)
+        if unknown:
+            raise ValueError(
+                f"Not a creator identity key: {sorted(unknown)}")
+
+        cached = self._admin_metadata_cache
+        if cached is not None and cached.get("type") == "protodataset":
+            for key in CREATOR_KEYS:
+                cached.pop(key, None)
+            cached.update(fields)
+            return
+
+        if self._backend_uri is None:
+            raise ValueError("No dataset UUID set")
+        if any(fields.get(key) is not None for key in CONFIRMATION_KEYS):
+            raise DServerStorageBrokerError(
+                "A confirmation of the creator identity cannot be stored "
+                "through dserver; let dserver confirm it "
+                "('dtool identity confirm')")
+        if fields.get("creator_id") is None:
+            raise DServerStorageBrokerError(
+                "The creator identity cannot be removed through dserver")
+        encoded_uri = quote(self._backend_uri, safe='')
+        self._api_request(
+            'PUT', f'/creators/{encoded_uri}',
+            json={'scheme': fields["creator_scheme"],
+                  'id': fields["creator_id"]})
+        self._admin_metadata_cache = None
+
+    def request_creator_confirmation(self, method=None):
+        """Ask dserver to confirm that the user is the creator.
+
+        The user must be logged in to dserver with the identity the dataset
+        names as its creator (POST /creators/<uri>/confirmation).
+
+        :param method: "server" for a confirmation signed by dserver,
+                       "provider" for one signed by the identity provider;
+                       by default the provider, if it signs confirmations
+        :returns: dictionary with the creator identity; it has a
+                  ``confirmation_url`` to open in a web browser if the
+                  identity provider is to sign, else the identity is
+                  confirmed
+        """
+        if self._backend_uri is None:
+            raise ValueError("No dataset UUID set")
+        encoded_uri = quote(self._backend_uri, safe='')
+        response = self._api_request(
+            'POST', f'/creators/{encoded_uri}/confirmation',
+            json={'method': method})
+        self._admin_metadata_cache = None
+        return response.json()
 
     def put_overlay(self, overlay_name, overlay):
         """Store overlay for upload on freeze."""

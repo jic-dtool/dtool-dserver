@@ -1,6 +1,25 @@
 Changelog
 =========
 
+Unreleased
+----------
+
+Identity of the creator of a dataset (``dtoolcore.identity``), through
+dserver.
+
+* Setting the creator of a ``dserver://`` dataset
+  (``dtoolcore.DataSet.put_creator``, ``dtool identity set`` of
+  dtool-identity-oidc) goes through dserver (``PUT /creators/<uri>``), which
+  updates the dataset in storage and its index.
+* ``DServerStorageBroker.request_creator_confirmation`` asks dserver to
+  confirm that the user is the creator (``POST /creators/<uri>/confirmation``;
+  ``dtool identity confirm``). The identity provider signs, in a web
+  browser, or dserver vouches for the login.
+* The creator identity of a dataset, including its confirmation, is sent
+  along when uploading, so it survives copying a dataset to dserver.
+* The reason dserver gives for refusing a request is reported, e.g.
+  "The identity has been confirmed", instead of the HTTP status alone.
+
 0.3.0 (2026-12-10)
 ------------------
 

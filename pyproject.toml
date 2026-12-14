@@ -19,6 +19,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# dtool identity show/set/verify/confirm, and verifying the confirmation of
+# a creator identity. Not needed to use dserver: dserver verifies.
+identity = [
+    "dtool-identity-oidc",
+]
 test = [
     "pytest",
     "pytest-cov",
