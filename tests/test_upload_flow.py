@@ -40,6 +40,19 @@ def capture_api_request(broker, response_json):
     return calls
 
 
+def test_upload_request_sends_created_at(upload_broker):
+    """The copy on dserver keeps the time the dataset was created at."""
+    _, manifest = make_manifest("data.txt")
+    upload_broker._manifest_cache = manifest
+    upload_broker._admin_metadata_cache["created_at"] = 1000.25
+
+    calls = capture_api_request(
+        upload_broker, {"upload_urls": {"readme": "u", "items": {}}})
+    upload_broker._fetch_upload_urls()
+
+    assert calls[0]["json"]["created_at"] == 1000.25
+
+
 def test_upload_request_reuses_manifest_hashes(upload_broker):
     identifier, manifest = make_manifest("data.txt")
     upload_broker._manifest_cache = manifest
@@ -53,6 +66,8 @@ def test_upload_request_reuses_manifest_hashes(upload_broker):
     assert sent["name"] == "my-dataset"
     assert sent["creator_username"] == "lars"
     assert sent["frozen_at"] == 1234.5
+    # Admin metadata without created_at: the server decides.
+    assert "created_at" not in sent
     assert sent["hash_function"] == "md5sum_hexdigest"
     item = sent["items"][0]
     assert item["hash"] == manifest["items"][identifier]["hash"]

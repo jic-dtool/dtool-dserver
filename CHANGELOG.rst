@@ -26,6 +26,12 @@ Signatures of datasets (``dtoolcore.signature``), through dserver.
   alone.
 * New optional extra ``identity`` (dtool-identity-oidc).
 
+Fixes:
+
+* A dataset copied to dserver keeps the time it was created at: ``created_at``
+  is sent along when uploading (needs a dserver-signed-url-plugin that takes
+  it; older ones set the time of the upload).
+
 0.3.0 (2026-12-10)
 ------------------
 

@@ -389,6 +389,10 @@ class DServerStorageBroker(BaseStorageBroker):
             name = admin_metadata.get('name') or self.uuid
             creator_username = admin_metadata.get('creator_username', 'unknown')
             frozen_at = admin_metadata.get('frozen_at', 0)
+            # The copy keeps the time the dataset was created at
+            created = {}
+            if admin_metadata.get('created_at') is not None:
+                created['created_at'] = admin_metadata['created_at']
 
             response = self._api_request(
                 'POST',
@@ -398,6 +402,7 @@ class DServerStorageBroker(BaseStorageBroker):
                     'name': name,
                     'creator_username': creator_username,
                     'frozen_at': frozen_at,
+                    **created,
                     'hash_function': manifest.get('hash_function', self.hasher.name),
                     'items': item_data,
                     'tags': list(self._pending_tags),
