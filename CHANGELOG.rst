@@ -4,21 +4,27 @@ Changelog
 Unreleased
 ----------
 
-Identity of the creator of a dataset (``dtoolcore.identity``), through
-dserver.
+Signatures of datasets (``dtoolcore.signature``), through dserver.
 
-* Setting the creator of a ``dserver://`` dataset
-  (``dtoolcore.DataSet.put_creator``, ``dtool identity set`` of
-  dtool-identity-oidc) goes through dserver (``PUT /creators/<uri>``), which
-  updates the dataset in storage and its index.
-* ``DServerStorageBroker.request_creator_confirmation`` asks dserver to
-  confirm that the user is the creator (``POST /creators/<uri>/confirmation``;
-  ``dtool identity confirm``). The identity provider signs, in a web
-  browser, or dserver vouches for the login.
-* The creator identity of a dataset, including its confirmation, is sent
-  along when uploading, so it survives copying a dataset to dserver.
+* The signatures of a ``dserver://`` dataset are read from dserver
+  (``GET /signatures/<uri>``), which lists the signatures it verified:
+  ``dtoolcore.DataSet.list_signature_names``, ``get_signature``,
+  ``verify_signature`` and ``dtoolcore.SignedDataSet`` work.
+* Adding a signature (``dtoolcore.DataSet.put_signature``) goes through
+  dserver (``POST /signatures/<uri>``), which verifies it and updates the
+  dataset in storage and its index.
+* Signatures survive copying a dataset to dserver: they are handed to
+  dserver after the upload. A signature dserver refuses is left out with a
+  warning; the upload does not fail.
+* ``DServerStorageBroker.request_signature`` asks dserver for a signature of
+  the logged-in user (``POST /signatures/<uri>/request``). The identity
+  provider signs, in a web browser, or dserver vouches for the login.
+* The creator a dataset names (``dtoolcore.ProtoDataSet.put_creator``) is
+  sent along when uploading.
 * The reason dserver gives for refusing a request is reported, e.g.
-  "The identity has been confirmed", instead of the HTTP status alone.
+  "The signature is for different content", instead of the HTTP status
+  alone.
+* New optional extra ``identity`` (dtool-identity-oidc).
 
 0.3.0 (2026-12-10)
 ------------------

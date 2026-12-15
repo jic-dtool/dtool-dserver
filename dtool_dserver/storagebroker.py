@@ -22,9 +22,9 @@ from .connection import (
     server_url as _server_url,
 )
 try:
-    from dtoolcore.identity import CONFIRMATION_KEYS, CREATOR_KEYS
-except ImportError:  # dtoolcore without creator identities
-    CONFIRMATION_KEYS = CREATOR_KEYS = ()
+    from dtoolcore.signature import CREATOR_KEYS
+except ImportError:  # dtoolcore without signatures: no named creator
+    CREATOR_KEYS = ()
 from .errors import (  # noqa: F401 (re-exported for backwards compatibility)
     DServerAuthenticationError,
     DServerDatasetNotFoundError,
@@ -244,12 +244,14 @@ class DServerStorageBroker(BaseStorageBroker):
         self._admin_metadata_cache = None
         self._readme_cache = None
         self._upload_urls_cache = None
+        self._signatures_cache = None  # signature name -> record
 
         # Pending data for uploads
         self._pending_items = {}  # relpath -> {'fpath': path, 'identifier': id}
         self._pending_tags = set()  # tag names
         self._pending_annotations = {}  # annotation_name -> value
         self._pending_overlays = {}  # overlay_name -> overlay dict
+        self._pending_signatures = {}  # signature name -> record
         self._readme_content = None
 
     def _parse_uri(self, uri):
@@ -401,18 +403,20 @@ class DServerStorageBroker(BaseStorageBroker):
                     'tags': list(self._pending_tags),
                     'annotations': self._pending_annotations,
                     'overlays': self._pending_overlays,
-                    # The identity of the creator, if the dataset names
-                    # one, travels with the dataset.
-                    'creator': {
-                        key: value
-                        for key, value in admin_metadata.items()
-                        if key in CREATOR_KEYS and value is not None
-                    },
+                    **self._named_creator(admin_metadata),
                 }
             )
             self._upload_urls_cache = response.json()
             logger.debug(f"Fetched upload URLs for {self._backend_base_uri}/{self.uuid}")
         return self._upload_urls_cache
+
+    @staticmethod
+    def _named_creator(admin_metadata):
+        """Return the creator the dataset names, to send with the upload."""
+        creator = {key: admin_metadata.get(key) for key in CREATOR_KEYS}
+        if not creator or None in creator.values():
+            return {}
+        return {'creator': creator}
 
     # === Read Operations ===
 
@@ -692,68 +696,105 @@ class DServerStorageBroker(BaseStorageBroker):
                           json={'readme': content})
         self._readme_cache = content
 
-    def update_creator(self, fields):
-        """Replace the identity of the creator of the dataset.
+    # === Signatures ===
 
-        Before the upload the identity is kept with the administrative
-        metadata and sent along. For a dataset that dserver holds, dserver
-        sets the identity (PUT /creators/<uri>: for the user who uploaded
-        the dataset and administrators) in storage and in its index, and
-        records the time itself.
+    def _is_staged(self):
+        """Return True while the dataset is being put together for upload."""
+        admin_metadata = self._admin_metadata_cache
+        return (admin_metadata is not None
+                and admin_metadata.get('type') == 'protodataset')
 
-        A confirmation cannot be stored through dserver: dserver obtains
-        and verifies it, see :meth:`request_creator_confirmation`.
+    def _fetch_signatures(self):
+        """Return the signature records of the dataset by name.
+
+        dserver lists the signatures it verified (GET /signatures/<uri>).
+        Before the upload these are the signatures kept for it.
         """
-        unknown = set(fields) - set(CREATOR_KEYS)
-        if unknown:
-            raise ValueError(
-                f"Not a creator identity key: {sorted(unknown)}")
+        if self._is_staged():
+            return self._pending_signatures
+        if self._signatures_cache is None:
+            if self._backend_uri is None:
+                raise ValueError("No dataset UUID set")
+            encoded_uri = quote(self._backend_uri, safe='')
+            response = self._api_request('GET', f'/signatures/{encoded_uri}')
+            self._signatures_cache = {
+                signature['name']: {
+                    'statement': signature['statement'],
+                    'issuer': signature['issuer'],
+                    'token': signature['token'],
+                }
+                for signature in response.json().get('signatures', [])
+            }
+        return self._signatures_cache
 
-        cached = self._admin_metadata_cache
-        if cached is not None and cached.get("type") == "protodataset":
-            for key in CREATOR_KEYS:
-                cached.pop(key, None)
-            cached.update(fields)
+    def _post_signature(self, record):
+        """Hand a signature to dserver, which verifies and stores it."""
+        encoded_uri = quote(self._backend_uri, safe='')
+        try:
+            self._api_request('POST', f'/signatures/{encoded_uri}',
+                              json=record)
+        finally:
+            self._signatures_cache = None
+
+    def list_signature_names(self):
+        """List the signatures of the dataset."""
+        return list(self._fetch_signatures())
+
+    def get_signature(self, signature_name):
+        """Return the signature record stored under the name."""
+        try:
+            return self._fetch_signatures()[signature_name]
+        except KeyError:
+            raise KeyError(f"Signature {signature_name} not found")
+
+    def put_signature(self, signature_name, record):
+        """Store a signature record. Signatures are written once.
+
+        dserver verifies the signature of a dataset it holds, writes it to
+        the storage backend and updates its index (POST /signatures/<uri>).
+        Before the upload, e.g. when copying a signed dataset to dserver,
+        the signature is kept and handed to dserver after the upload.
+
+        :raises: ValueError if another record is stored under the name;
+                 DServerStorageBrokerError with the reason, if dserver
+                 refuses the signature
+        """
+        signatures = self._fetch_signatures()
+        if signature_name in signatures:
+            if signatures[signature_name] != record:
+                raise ValueError(
+                    f"Another signature is stored as {signature_name}")
             return
+        if self._is_staged():
+            logger.debug(f"Staging signature for upload: {signature_name}")
+            self._pending_signatures[signature_name] = record
+            return
+        self._post_signature(record)
 
-        if self._backend_uri is None:
-            raise ValueError("No dataset UUID set")
-        if any(fields.get(key) is not None for key in CONFIRMATION_KEYS):
-            raise DServerStorageBrokerError(
-                "A confirmation of the creator identity cannot be stored "
-                "through dserver; let dserver confirm it "
-                "('dtool identity confirm')")
-        if fields.get("creator_id") is None:
-            raise DServerStorageBrokerError(
-                "The creator identity cannot be removed through dserver")
-        encoded_uri = quote(self._backend_uri, safe='')
-        self._api_request(
-            'PUT', f'/creators/{encoded_uri}',
-            json={'scheme': fields["creator_scheme"],
-                  'id': fields["creator_id"]})
-        self._admin_metadata_cache = None
+    def request_signature(self, method=None, return_url=None):
+        """Ask dserver for a signature of the user for the dataset.
 
-    def request_creator_confirmation(self, method=None):
-        """Ask dserver to confirm that the user is the creator.
+        The user signs as the creator, with the identity they logged in to
+        dserver with (POST /signatures/<uri>/request).
 
-        The user must be logged in to dserver with the identity the dataset
-        names as its creator (POST /creators/<uri>/confirmation).
-
-        :param method: "server" for a confirmation signed by dserver,
-                       "provider" for one signed by the identity provider;
-                       by default the provider, if it signs confirmations
-        :returns: dictionary with the creator identity; it has a
-                  ``confirmation_url`` to open in a web browser if the
-                  identity provider is to sign, else the identity is
-                  confirmed
+        :param method: "provider" for a signature of the identity provider,
+                       "server" for one of dserver, which vouches for the
+                       login; by default the provider, if it signs
+        :param return_url: where the web browser is sent after the identity
+                           provider signed
+        :returns: dictionary with ``signing_url``, to open in a web browser
+                  if the identity provider is to sign, and ``signature``,
+                  the signature if dserver signed
         """
         if self._backend_uri is None:
             raise ValueError("No dataset UUID set")
         encoded_uri = quote(self._backend_uri, safe='')
+        request = {'method': method, 'role': 'creator'}
+        if return_url is not None:
+            request['return_url'] = return_url
         response = self._api_request(
-            'POST', f'/creators/{encoded_uri}/confirmation',
-            json={'method': method})
-        self._admin_metadata_cache = None
+            'POST', f'/signatures/{encoded_uri}/request', json=request)
+        self._signatures_cache = None
         return response.json()
 
     def put_overlay(self, overlay_name, overlay):
@@ -826,6 +867,25 @@ class DServerStorageBroker(BaseStorageBroker):
         # Signal upload complete to trigger indexing
         self._signal_upload_complete()
         logger.info(f"Upload complete for dataset {self.uuid}")
+
+        # dserver now holds the dataset and can verify its signatures
+        self._upload_pending_signatures()
+
+    def _upload_pending_signatures(self):
+        """Hand the signatures kept during the upload to dserver.
+
+        The dataset has been uploaded: a signature that dserver refuses,
+        e.g. because it cannot verify it, is left out with a warning.
+        """
+        pending, self._pending_signatures = self._pending_signatures, {}
+        self._signatures_cache = None
+        for signature_name, record in pending.items():
+            try:
+                self._post_signature(record)
+            except DServerStorageBrokerError as e:
+                logger.warning(
+                    f"Signature {signature_name} of dataset {self.uuid} "
+                    f"was not stored by dserver: {e}")
 
     def _signal_upload_complete(self):
         """Notify dserver that upload is complete."""

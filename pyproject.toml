@@ -19,8 +19,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# dtool identity show/set/verify/confirm, and verifying the confirmation of
-# a creator identity. Not needed to use dserver: dserver verifies.
+# Signing datasets and verifying their signatures on the command line. Not
+# needed to use dserver: dserver verifies the signatures it lists.
 identity = [
     "dtool-identity-oidc",
 ]
