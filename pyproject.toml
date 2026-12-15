@@ -19,6 +19,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Signing datasets and verifying their signatures on the command line. Not
+# needed to use dserver: dserver verifies the signatures it lists.
+identity = [
+    "dtool-identity-oidc",
+]
 test = [
     "pytest",
     "pytest-cov",

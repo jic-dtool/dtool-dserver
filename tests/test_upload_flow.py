@@ -40,6 +40,19 @@ def capture_api_request(broker, response_json):
     return calls
 
 
+def test_upload_request_sends_created_at(upload_broker):
+    """The copy on dserver keeps the time the dataset was created at."""
+    _, manifest = make_manifest("data.txt")
+    upload_broker._manifest_cache = manifest
+    upload_broker._admin_metadata_cache["created_at"] = 1000.25
+
+    calls = capture_api_request(
+        upload_broker, {"upload_urls": {"readme": "u", "items": {}}})
+    upload_broker._fetch_upload_urls()
+
+    assert calls[0]["json"]["created_at"] == 1000.25
+
+
 def test_upload_request_reuses_manifest_hashes(upload_broker):
     identifier, manifest = make_manifest("data.txt")
     upload_broker._manifest_cache = manifest
@@ -53,6 +66,8 @@ def test_upload_request_reuses_manifest_hashes(upload_broker):
     assert sent["name"] == "my-dataset"
     assert sent["creator_username"] == "lars"
     assert sent["frozen_at"] == 1234.5
+    # Admin metadata without created_at: the server decides.
+    assert "created_at" not in sent
     assert sent["hash_function"] == "md5sum_hexdigest"
     item = sent["items"][0]
     assert item["hash"] == manifest["items"][identifier]["hash"]
@@ -145,3 +160,45 @@ def test_signal_upload_complete_posts_backend_uri(broker):
     broker._signal_upload_complete()
     assert calls[0]["path"] == "/signed-urls/upload-complete"
     assert calls[0]["json"] == {"uri": broker._backend_uri}
+
+
+SIGNATURE = {
+    "name": "abc", "role": "creator", "scheme": "orcid",
+    "subject": "https://orcid.org/0000-0002-1825-0097",
+    "issuer": "https://dserver.example.org", "signed_at": 1765400000.0,
+}
+
+
+def test_user_is_told_when_dserver_signed_the_upload(broker, capsys, caplog):
+    """dserver signs an uploaded dataset that names the identity of the
+    user as its creator; the user did not ask for it and is told."""
+    import logging
+
+    import click
+
+    capture_api_request(broker, {"status": "registered",
+                                 "signature": SIGNATURE})
+    with caplog.at_level(logging.INFO, logger="dtool_dserver.storagebroker"):
+        with click.Context(click.Command("cp")):
+            broker._signal_upload_complete()
+
+    message = capsys.readouterr().err
+    assert "dserver signed the dataset for you as its creator" in message
+    assert SIGNATURE["subject"] in message
+    assert SIGNATURE["issuer"] in message
+    assert "dtool identity show dserver://" in message
+    # Outside the command line the message is logged.
+    assert "dserver signed the dataset for you" in caplog.text
+
+
+@pytest.mark.parametrize("answer", [
+    {"status": "registered", "signature": None},
+    {"status": "registered"},  # a server without signatures
+])
+def test_user_is_not_told_when_dserver_did_not_sign(broker, capsys, answer):
+    import click
+
+    capture_api_request(broker, answer)
+    with click.Context(click.Command("cp")):
+        broker._signal_upload_complete()
+    assert capsys.readouterr().err == ""

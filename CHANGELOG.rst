@@ -1,6 +1,40 @@
 Changelog
 =========
 
+Unreleased
+----------
+
+Signatures of datasets (``dtoolcore.signature``), through dserver.
+
+* The signatures of a ``dserver://`` dataset are read from dserver
+  (``GET /signatures/<uri>``), which lists the signatures it verified:
+  ``dtoolcore.DataSet.list_signature_names``, ``get_signature``,
+  ``verify_signature`` and ``dtoolcore.SignedDataSet`` work.
+* Adding a signature (``dtoolcore.DataSet.put_signature``) goes through
+  dserver (``POST /signatures/<uri>``), which verifies it and updates the
+  dataset in storage and its index.
+* Signatures survive copying a dataset to dserver: they are handed to
+  dserver after the upload. A signature dserver refuses is left out with a
+  warning; the upload does not fail.
+* ``DServerStorageBroker.request_signature`` asks dserver for a signature of
+  the logged-in user (``POST /signatures/<uri>/request``). The identity
+  provider signs, in a web browser, or dserver vouches for the login.
+* The creator a dataset names (``dtoolcore.ProtoDataSet.put_creator``) is
+  sent along when uploading.
+* dserver signs an uploaded dataset for the user if the dataset names the
+  identity they logged in with as its creator. The user is told when this
+  happened (printed by the ``dtool`` command line, logged otherwise).
+* The reason dserver gives for refusing a request is reported, e.g.
+  "The signature is for different content", instead of the HTTP status
+  alone.
+* New optional extra ``identity`` (dtool-identity-oidc).
+
+Fixes:
+
+* A dataset copied to dserver keeps the time it was created at: ``created_at``
+  is sent along when uploading (needs a dserver-signed-url-plugin that takes
+  it; older ones set the time of the upload).
+
 0.3.0 (2026-12-10)
 ------------------
 
