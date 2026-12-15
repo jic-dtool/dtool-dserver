@@ -160,3 +160,45 @@ def test_signal_upload_complete_posts_backend_uri(broker):
     broker._signal_upload_complete()
     assert calls[0]["path"] == "/signed-urls/upload-complete"
     assert calls[0]["json"] == {"uri": broker._backend_uri}
+
+
+SIGNATURE = {
+    "name": "abc", "role": "creator", "scheme": "orcid",
+    "subject": "https://orcid.org/0000-0002-1825-0097",
+    "issuer": "https://dserver.example.org", "signed_at": 1765400000.0,
+}
+
+
+def test_user_is_told_when_dserver_signed_the_upload(broker, capsys, caplog):
+    """dserver signs an uploaded dataset that names the identity of the
+    user as its creator; the user did not ask for it and is told."""
+    import logging
+
+    import click
+
+    capture_api_request(broker, {"status": "registered",
+                                 "signature": SIGNATURE})
+    with caplog.at_level(logging.INFO, logger="dtool_dserver.storagebroker"):
+        with click.Context(click.Command("cp")):
+            broker._signal_upload_complete()
+
+    message = capsys.readouterr().err
+    assert "dserver signed the dataset for you as its creator" in message
+    assert SIGNATURE["subject"] in message
+    assert SIGNATURE["issuer"] in message
+    assert "dtool identity show dserver://" in message
+    # Outside the command line the message is logged.
+    assert "dserver signed the dataset for you" in caplog.text
+
+
+@pytest.mark.parametrize("answer", [
+    {"status": "registered", "signature": None},
+    {"status": "registered"},  # a server without signatures
+])
+def test_user_is_not_told_when_dserver_did_not_sign(broker, capsys, answer):
+    import click
+
+    capture_api_request(broker, answer)
+    with click.Context(click.Command("cp")):
+        broker._signal_upload_complete()
+    assert capsys.readouterr().err == ""

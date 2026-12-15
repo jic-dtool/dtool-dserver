@@ -21,6 +21,9 @@ Signatures of datasets (``dtoolcore.signature``), through dserver.
   provider signs, in a web browser, or dserver vouches for the login.
 * The creator a dataset names (``dtoolcore.ProtoDataSet.put_creator``) is
   sent along when uploading.
+* dserver signs an uploaded dataset for the user if the dataset names the
+  identity they logged in with as its creator. The user is told when this
+  happened (printed by the ``dtool`` command line, logged otherwise).
 * The reason dserver gives for refusing a request is reported, e.g.
   "The signature is for different content", instead of the HTTP status
   alone.

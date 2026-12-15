@@ -182,6 +182,21 @@ def _api_request(server, method, path, config_path=None, auto_login=True,
     return send(lookup_token(server, config_path=config_path))
 
 
+def _notify(message):
+    """Tell the user something they did not ask for but should know.
+
+    In the dtool command line the message is printed (to stderr, so that
+    it does not mix with output that scripts read); it is always logged.
+    """
+    logger.info(message)
+    try:
+        import click
+    except ImportError:
+        return
+    if click.get_current_context(silent=True) is not None:
+        click.echo(message, err=True)
+
+
 def _cli_error(error):
     """Return error as a click.ClickException when running in the dtool
     command line, which then shows its message (not a traceback)."""
@@ -895,11 +910,33 @@ class DServerStorageBroker(BaseStorageBroker):
     def _signal_upload_complete(self):
         """Notify dserver that upload is complete."""
         logger.debug("Signaling upload complete")
-        self._api_request(
+        response = self._api_request(
             'POST',
             '/signed-urls/upload-complete',
             json={'uri': self._backend_uri}
         )
+        self._notify_of_signature(response)
+
+    def _notify_of_signature(self, response):
+        """Tell the user if dserver signed the uploaded dataset for them.
+
+        dserver does so without being asked if the dataset names the
+        identity the user logged in with as its creator.
+        """
+        try:
+            signature = response.json().get('signature')
+        except (AttributeError, ValueError):  # no JSON object in the answer
+            return
+        if not isinstance(signature, dict):
+            return
+        _notify(
+            "dserver signed the dataset for you as its {}: the dataset "
+            "names {}, the identity you are logged in with. The signature "
+            "was issued by {}; see 'dtool identity show {}'.".format(
+                signature.get('role') or 'creator',
+                signature.get('subject'),
+                signature.get('issuer'),
+                f"dserver://{self._server}/{self._backend_uri}"))
 
     def delete_key(self, key):
         """Delete a key - not supported for dserver broker."""
